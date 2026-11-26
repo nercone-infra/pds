@@ -1,0 +1,96 @@
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  conet:
+    container_name: pds-conet
+    image: ghcr.io/nercone-infra/conet-agent:latest
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    cap_add:
+      - NET_ADMIN
+    dns:
+      - 127.0.0.1
+    dns_opt:
+      - trust-ad
+    volumes:
+      - ./conet:/etc/conet.d:ro
+      - ./data/certs:/etc/certs:ro
+    environment:
+      - CONET_NAME=pds
+      - CONET_PRIVATE_KEY=${CONET_PRIVATE_KEY:?CONET_PRIVATE_KEY is required}
+      - CONET_PRESHARED_KEY=${CONET_PRESHARED_KEY:?CONET_PRESHARED_KEY is required}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/conet-agent", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  cert:
+    container_name: pds-cert
+    image: ghcr.io/nercone-infra/cert-agent:latest
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    network_mode: service:conet
+    volumes:
+      - ./data/certs:/etc/certs
+    environment:
+      - CERT_BUNDLES=conet
+      - CERT_CA_FINGERPRINT=${CERT_CA_FINGERPRINT:-}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/entrypoint", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      conet:
+        condition: service_started
+        restart: true
+
+  pds:
+    container_name: pds
+    image: ghcr.io/bluesky-social/pds:0.4
+    restart: unless-stopped
+    logging: *logging
+    network_mode: service:conet
+    volumes:
+      - ./data/pds:/pds
+    environment:
+      - PDS_HOSTNAME=pds.nercone.dev
+      - PDS_PORT=3000
+      - PDS_JWT_SECRET=${PDS_JWT_SECRET:?PDS_JWT_SECRET is required}
+      - PDS_ADMIN_PASSWORD=${PDS_ADMIN_PASSWORD:?PDS_ADMIN_PASSWORD is required}
+      - PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX=${PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX:?PDS_PLC_ROTATION_KEY_K256_PRIVATE_KEY_HEX is required}
+      - PDS_DATA_DIRECTORY=/pds
+      - PDS_BLOBSTORE_DISK_LOCATION=/pds/blocks
+      # 300 MiB, matches client_max_body_size of the proxy
+      - PDS_BLOB_UPLOAD_LIMIT=314572800
+      - PDS_DID_PLC_URL=https://plc.directory
+      - PDS_BSKY_APP_VIEW_URL=https://api.bsky.app
+      - PDS_BSKY_APP_VIEW_DID=did:web:api.bsky.app
+      - PDS_REPORT_SERVICE_URL=https://mod.bsky.app
+      - PDS_REPORT_SERVICE_DID=did:plc:ar7c4by46qjdydhdevvrndac
+      - PDS_CRAWLERS=https://bsky.network
+      - LOG_ENABLED=true
+      - PDS_RATE_LIMITS_ENABLED=true
+      - PDS_INVITE_REQUIRED=true
+      # The Conet tunnel to the mail server (conet/services); Conet encrypts it.
+      - PDS_EMAIL_SMTP_URL=smtp://pds%40nercone.dev:${PDS_EMAIL_SMTP_PASSWORD:?PDS_EMAIL_SMTP_PASSWORD is required}@127.0.0.1:587/
+      - PDS_EMAIL_FROM_ADDRESS=pds@nercone.dev
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/xrpc/_health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      conet:
+        condition: service_started
+        restart: true
